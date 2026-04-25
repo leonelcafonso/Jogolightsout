@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Lights Out: Revelação de Imagem</title>
+    <style>
+        body {
+            font-family: sans-serif;
+            background-color: #0d0d0d;
+            color: #ffffff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            margin: 0;
+        }
+
+        /* Classes para ocultar e mostrar as diferentes "telas" do jogo */
+        .hidden { display: none !important; }
+
+        .panel {
+            background: #1a1a1a;
+            padding: 20px;
+            border-radius: 8px;
+            border: 1px solid #333;
+            text-align: center;
+            max-width: 400px;
+            margin-bottom: 20px;
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        button, .file-btn {
+            padding: 12px 24px;
+            background-color: #00ff00;
+            color: #000;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: bold;
+            text-transform: uppercase;
+            display: inline-block;
+            margin-top: 10px;
+        }
+
+        button:hover, .file-btn:hover { background-color: #00cc00; }
+
+        /* Estilização específica do input de arquivo para ficar bonito */
+        input[type="file"] { display: none; }
+
+        /* Controles de Zoom */
+        .zoom-control {
+            margin-top: 15px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            justify-content: center;
+        }
+
+        input[type="range"] { width: 100%; }
+
+        /* Canvas */
+        canvas {
+            border: 4px solid #444;
+            border-radius: 8px;
+            background-color: #000;
+            /* touch-action: none evita que a página role enquanto arrastamos a imagem */
+            touch-action: none; 
+            user-select: none;
+        }
+
+        #message {
+            font-size: 24px;
+            color: #00ff00;
+            height: 30px;
+            margin-top: 15px;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+        }
+    </style>
+</head>
+<body>
+
+    <h2>Lights Out Photo</h2>
+
+    <div id="setup-screen" class="panel">
+        <p>Escolha uma imagem para ser o tabuleiro.</p>
+        
+        <label for="imageUpload" class="file-btn">Selecionar Imagem</label>
+        <input type="file" id="imageUpload" accept="image/*">
+
+        <div id="crop-ui" class="hidden">
+            <p style="font-size: 12px; color: #aaa;">Arraste para posicionar e use a barra para zoom.</p>
+            <canvas id="crop-canvas" width="300" height="300"></canvas>
+            
+            <div class="zoom-control">
+                <span style="font-size: 20px;">-</span>
+                <input type="range" id="zoomSlider" min="0.1" max="3" step="0.01" value="1">
+                <span style="font-size: 20px;">+</span>
+            </div>
+
+            <button id="finishCropBtn">Terminado</button>
+        </div>
+    </div>
+
+    <div id="game-screen" class="hidden">
+        <div class="panel" style="margin-bottom: 10px;">
+            <p style="margin:0 0 10px 0; font-size: 14px; color: #ccc;">Objetivo: Apague os quadrados pretos para revelar a imagem completa.</p>
+            <button id="restartBtn" style="padding: 8px 16px; font-size: 14px;">Embaralhar</button>
+            <button id="newImageBtn" style="padding: 8px 16px; font-size: 14px; background-color: #555; color: white;">Nova Foto</button>
+        </div>
+
+        <canvas id="game-canvas" width="300" height="300"></canvas>
+        <div id="message"></div>
+    </div>
+
+    <script>
+        // Elementos da Interface
+        const imageUpload = document.getElementById('imageUpload');
+        const setupScreen = document.getElementById('setup-screen');
+        const cropUI = document.getElementById('crop-ui');
+        const finishCropBtn = document.getElementById('finishCropBtn');
+        const zoomSlider = document.getElementById('zoomSlider');
+        const gameScreen = document.getElementById('game-screen');
+        const restartBtn = document.getElementById('restartBtn');
+        const newImageBtn = document.getElementById('newImageBtn');
+        const messageEl = document.getElementById('message');
+
+        // Canvas de Recorte
+        const cropCanvas = document.getElementById('crop-canvas');
+        const cropCtx = cropCanvas.getContext('2d');
+        
+        // Canvas do Jogo
+        const gameCanvas = document.getElementById('game-canvas');
+        const gameCtx = gameCanvas.getContext('2d');
+
+        // Canvas Invisível para guardar o recorte final
+        const finalImageCanvas = document.createElement('canvas');
+        finalImageCanvas.width = 300;
+        finalImageCanvas.height = 300;
+        const finalCtx = finalImageCanvas.getContext('2d');
+
+        // Configurações do Jogo
+        const BOARD_SIZE = 300;
+        const ROWS = 5;
+        const COLS = 5;
+        const CELL_SIZE = BOARD_SIZE / ROWS; // 60px
+        const PADDING = 2; // Borda preta da grade
+        let grid = [];
+        let isGameOver = false;
+
+        // Variáveis de Controle da Imagem Original
+        let userImage = new Image();
+        let imgPanX = 0;
+        let imgPanY = 0;
+        let imgScale = 1;
+        let isDragging = false;
+        let startDragX = 0;
+        let startDragY = 0;
+
+        // ==========================================
+        // FASE 1: UPLOAD E RECORTE DE IMAGEM
+        // ==========================================
+        
+        imageUpload.addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                userImage.onload = function() {
+                    // Calcula o zoom inicial para a imagem cobrir o tabuleiro inteiro
+                    const scaleToFit = Math.max(BOARD_SIZE / userImage.width, BOARD_SIZE / userImage.height);
+                    imgScale = scaleToFit;
+                    
+                    // Centraliza a imagem
+                    imgPanX = (BOARD_SIZE - (userImage.width * imgScale)) / 2;
+                    imgPanY = (BOARD_SIZE - (userImage.height * imgScale)) / 2;
+
+                    // Ajusta o slider dinamicamente
+                    zoomSlider.min = scaleToFit * 0.5;
+                    zoomSlider.max = scaleToFit * 4;
+                    zoomSlider.value = imgScale;
+
+                    cropUI.classList.remove('hidden');
+                    drawCropView();
+                };
+                userImage.src = event.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        // Atualiza escala pelo slider
+        zoomSlider.addEventListener('input', function(e) {
+            // Calcula o centro do canvas para dar o zoom em direção ao centro, não ao topo
+            const centerX = BOARD_SIZE / 2;
+            const centerY = BOARD_SIZE / 2;
+            
+            const oldScale = imgScale;
+            imgScale = parseFloat(e.target.value);
+            
+            // Compensação de pan para manter o centro
+            imgPanX = centerX - (centerX - imgPanX) * (imgScale / oldScale);
+            imgPanY = centerY - (centerY - imgPanY) * (imgScale / oldScale);
+
+            drawCropView();
+        });
+
+        // Lógica de Arrastar (Pan) a imagem
+        cropCanvas.addEventListener('pointerdown', function(e) {
+            isDragging = true;
+            startDragX = e.clientX - imgPanX;
+            startDragY = e.clientY - imgPanY;
+        });
+
+        window.addEventListener('pointermove', function(e) {
+            if (!isDragging) return;
+            imgPanX = e.clientX - startDragX;
+            imgPanY = e.clientY - startDragY;
+            drawCropView();
+        });
+
+        window.addEventListener('pointerup', function() {
+            isDragging = false;
+        });
+
+        function drawCropView() {
+            cropCtx.fillStyle = '#000';
+            cropCtx.fillRect(0, 0, BOARD_SIZE, BOARD_SIZE);
+            cropCtx.drawImage(
+                userImage, 
+                imgPanX, imgPanY, 
+                userImage.width * imgScale, 
+                userImage.height * imgScale
+            );
+            
+            // Desenha uma grade semitransparente por cima para ajudar no enquadramento
+            cropCtx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+            cropCtx.lineWidth = 1;
+            cropCtx.beginPath();
+            for(let i = 1; i < ROWS; i++) {
+                cropCtx.moveTo(0, i * CELL_SIZE);
+                cropCtx.lineTo(BOARD_SIZE, i * CELL_SIZE);
+                cropCtx.moveTo(i * CELL_SIZE, 0);
+                cropCtx.lineTo(i * CELL_SIZE, BOARD_SIZE);
+            }
+            cropCtx.stroke();
+        }
+
+        // ==========================================
+        // TRANSIÇÃO: CORTAR E INICIAR JOGO
+        // ==========================================
+
+        finishCropBtn.addEventListener('click', function() {
+            // 1. Salva a imagem exata que o usuário enquadrou num canvas invisível
+            finalCtx.fillStyle = '#000';
+            finalCtx.fillRect(0, 0, BOARD_SIZE, BOARD_SIZE);
+            finalCtx.drawImage(
+                userImage, 
+                imgPanX, imgPanY, 
+                userImage.width * imgScale, 
+                userImage.height * imgScale
+            );
+
+            // 2. Muda a interface
+            setupScreen.classList.add('hidden');
+            gameScreen.classList.remove('hidden');
+
+            // 3. Inicia o jogo
+            randomizeGrid();
+        });
+
+        newImageBtn.addEventListener('click', function() {
+            gameScreen.classList.add('hidden');
+            setupScreen.classList.remove('hidden');
+            imageUpload.value = ''; // Limpa o input
+        });
+
+        // ==========================================
+        // FASE 2: LÓGICA DO JOGO (LIGHTS OUT)
+        // ==========================================
+
+        function initGrid() {
+            grid = [];
+            for (let r = 0; r < ROWS; r++) {
+                let row = [];
+                for (let c = 0; c < COLS; c++) {
+                    row.push(false); // false = luz apagada (mostra imagem)
+                }
+                grid.push(row);
+            }
+        }
+
+        function randomizeGrid() {
+            initGrid();
+            const numClicks = 15 + Math.floor(Math.random() * 10); 
+            
+            for (let i = 0; i < numClicks; i++) {
+                const randomRow = Math.floor(Math.random() * ROWS);
+                const randomCol = Math.floor(Math.random() * COLS);
+                toggleLights(randomRow, randomCol);
+            }
+            
+            isGameOver = false;
+            messageEl.textContent = "";
+            drawGame();
+        }
+
+        function toggleLights(row, col) {
+            toggleCell(row, col);
+            toggleCell(row - 1, col);
+            toggleCell(row + 1, col);
+            toggleCell(row, col - 1);
+            toggleCell(row, col + 1);
+        }
+
+        function toggleCell(row, col) {
+            if (row >= 0 && row < ROWS && col >= 0 && col < COLS) {
+                grid[row][col] = !grid[row][col];
+            }
+        }
+
+        function checkWin() {
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    if (grid[r][c] === true) return false; 
+                }
+            }
+            return true; 
+        }
+
+        // O NOVO MOTOR DE RENDERIZAÇÃO FOTOGRÁFICA
+        function drawGame() {
+            // Fundo preto para as "linhas" do grid
+            gameCtx.fillStyle = '#000000';
+            gameCtx.fillRect(0, 0, BOARD_SIZE, BOARD_SIZE);
+
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    const x = c * CELL_SIZE;
+                    const y = r * CELL_SIZE;
+
+                    if (grid[r][c] === true) {
+                        // LUZ ACESA = Quadrado Escuro (escondendo a imagem)
+                        gameCtx.fillStyle = '#111111';
+                        gameCtx.fillRect(
+                            x + PADDING, y + PADDING, 
+                            CELL_SIZE - (PADDING * 2), CELL_SIZE - (PADDING * 2)
+                        );
+                    } else {
+                        // LUZ APAGADA = Mostra o pedaço correspondente da imagem fotográfica
+                        // Copiamos do canvas invisível exatemente as coordenadas daquele quadrado
+                        gameCtx.drawImage(
+                            finalImageCanvas, // Fonte: A imagem salva
+                            x + PADDING, y + PADDING, CELL_SIZE - (PADDING * 2), CELL_SIZE - (PADDING * 2), // Recorte da fonte
+                            x + PADDING, y + PADDING, CELL_SIZE - (PADDING * 2), CELL_SIZE - (PADDING * 2)  // Posição no destino
+                        );
+                    }
+                }
+            }
+        }
+
+        gameCanvas.addEventListener('pointerdown', function(event) {
+            if (isGameOver) return;
+
+            const rect = gameCanvas.getBoundingClientRect();
+            // Calcula a proporção caso a tela seja menor que 300px (telas de celulares pequenos)
+            const scaleX = gameCanvas.width / rect.width;
+            const scaleY = gameCanvas.height / rect.height;
+
+            const x = (event.clientX - rect.left) * scaleX;
+            const y = (event.clientY - rect.top) * scaleY;
+
+            const col = Math.floor(x / CELL_SIZE);
+            const row = Math.floor(y / CELL_SIZE);
+
+            toggleLights(row, col);
+            drawGame();
+
+            if (checkWin()) {
+                isGameOver = true;
+                messageEl.textContent = "FOTO REVELADA!";
+            }
+        });
+
+        restartBtn.addEventListener('click', randomizeGrid);
+    </script>
+</body>
+</html>
